@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "metric": "On-time delivery",
+  "before": {
+    "group": "route",
+    "numerator": "on_time",
+    "denominator": "dispatched",
+    "population": "Dispatched parcels",
+    "include": ["North", "South"],
+    "places": 1,
+    "reported_percent": "80.0"
+  },
+  "after": {
+    "group": "route",
+    "numerator": "on_time",
+    "denominator": "dispatched",
+    "population": "Dispatched parcels",
+    "include": ["North", "South"],
+    "places": 1,
+    "reported_percent": "83.1"
+  }
+}
