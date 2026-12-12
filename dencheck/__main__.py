@@ -36,6 +36,19 @@ def _private_file(path, flags):
     return os.open(path, flags, 0o600)
 
 
+def _write_report(destination, html):
+    # Windows can follow a dangling final symlink even with mode "x".
+    # Inspect the entry itself, then keep exclusive creation for new files.
+    try:
+        destination.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise FileExistsError
+    with open(destination, "x", encoding="utf-8", opener=_private_file) as file:
+        file.write(html)
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -53,9 +66,7 @@ def main(argv=None):
             output = text_report(result, args.lang)
         if args.html:
             operation = "create the HTML report"
-            html = render(result, args.lang)
-            with open(args.html, "x", encoding="utf-8", opener=_private_file) as file:
-                file.write(html)
+            _write_report(args.html, render(result, args.lang))
         operation = "write standard output"
         print(output, flush=True)
     except InputError as exc:

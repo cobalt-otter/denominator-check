@@ -103,9 +103,10 @@ averages of row percentages require other methods.
 **Privacy.** Use local paths. The CLI reads only the files you name. The
 HTML has no scripts, external assets or telemetry. Output can contain metric
 names, headers, population rules, included group labels and counts. Inspect
-it before sharing. Keep private data outside the checkout. The output
-directory must exist. HTML creation refuses overwrite, but shell redirection
-can truncate files before Python starts.
+it before sharing. Keep private data outside the checkout. Choose an existing
+output directory you trust. The CLI rejects existing reports and final
+symlinks. It follows parent directories normally. Shell redirection can
+truncate files before Python starts.
 
 ## Development
 

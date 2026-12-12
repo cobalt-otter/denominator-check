@@ -132,6 +132,10 @@ class CommandTests(unittest.TestCase):
         self.cli(2, options=["--html", self.report])
         self.assertTrue(self.report.is_symlink())
         self.assertFalse(target.exists())
+        target.write_bytes(b"unchanged")
+        self.cli(2, options=["--html", self.report])
+        self.assertTrue(self.report.is_symlink())
+        self.assertEqual(target.read_bytes(), b"unchanged")
 
     def test_html_is_inert_and_does_not_copy_ignored_fields(self):
         label = '<img src=x onerror="bad()"> & 东'

@@ -40,6 +40,16 @@ The scope example returned these exact contributions. They sum to −127/10.
 }
 ```
 
+## Windows output paths
+
+The [first CI run](https://github.com/cobalt-otter/denominator-check/actions/runs/48907715088)
+exposed a difference in exclusive creation on Windows. A dangling link at
+the report destination allowed creation of its target. The writer now
+checks the final directory entry with `lstat` before opening exclusively.
+The CLI regression test covers both absent and existing link targets. Use a
+trusted parent directory. This check does not defend against another process
+concurrently replacing directory entries.
+
 ## What the tests cover
 
 * [CLI](../tests/test_cli.py) calls the real module in subprocesses. It checks
