@@ -32,6 +32,11 @@ folder containing `dencheck/`. Use Python 3.9 or later. No package install,
 account, web server or network is needed to run it. On Windows replace
 `python3` with `py -3`.
 
+For a first run, try `python3 -m dencheck --demo`. This built-in synthetic
+case intentionally returns **REVIEW** (1). Add `--html demo.html` to keep
+the report, or run `python3 -m dencheck --help` to see the file arguments.
+Keep the bundled `examples/` directory beside `dencheck/` for demo mode.
+
 ```sh
 python3 -m dencheck examples/before.csv examples/after.csv --contract examples/contract.json --html comparison.html
 ```
@@ -51,6 +56,8 @@ add `--format json`. See `python3 -m dencheck --help`.
 ## 中文快速开始
 
 解压源码，在含有 `dencheck` 文件夹的目录打开终端。需要 Python 3.9 或更高版本，无需安装第三方库。Windows 下把 `python3` 换成 `py -3`。
+
+直接运行 `python3 -m dencheck --demo --lang zh` 可查看内置示例，预期返回 1。使用 `--help --lang zh` 查看中文帮助。
 
 ```sh
 python3 -m dencheck examples/before.csv examples/after.csv --contract examples/scope.json --lang zh --html review-zh.html
@@ -93,6 +100,7 @@ Details and formulas are in [the method](docs/method.md).
 | 0 | Declared population, columns and groups agree. Any supplied rates match. Counts and precision may change. |
 | 1 | Review a definition, column name, group list or reported rate. The report remains available. |
 | 2 | Invalid input, CLI usage or I/O error. Correct it and rerun. |
+| 130 | Interrupted. Check whether the report was already saved before retrying. |
 
 A column rename can be harmless. A population change can go unreported.
 The tool checks declared rules and summary arithmetic. It cannot infer a
@@ -107,6 +115,11 @@ it before sharing. Keep private data outside the checkout. Choose an existing
 output directory you trust. The CLI rejects existing reports and final
 symlinks. It follows parent directories normally. Shell redirection can
 truncate files before Python starts.
+
+The writer stages the report in the same directory and publishes it after
+a successful flush. On macOS and Linux the destination must support hard
+links. Windows uses a non-replacing rename. After a forced shutdown, check
+for private `.dencheck-*.part` files before sharing a folder.
 
 ## Development
 

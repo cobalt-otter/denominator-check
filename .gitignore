@@ -3,5 +3,7 @@ __pycache__/
 .venv/
 .DS_Store
 /reports/
-*.html
+*.[hH][tT][mM]
+*.[hH][tT][mM][lL]
+.dencheck-*.part
 .env

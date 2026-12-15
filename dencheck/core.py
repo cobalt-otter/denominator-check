@@ -11,134 +11,201 @@ from pathlib import Path
 class InputError(ValueError):
     """A problem with a user-supplied file, safe to describe in the CLI."""
 
+    def __init__(self, en, zh=None):
+        super().__init__(en)
+        self._zh = zh or en
+
+    def describe(self, lang):
+        return self._zh if lang == "zh" else str(self)
+
 
 _COLUMNS = ("group", "numerator", "denominator")
 _LABELS = _COLUMNS + ("population",)
 _COUNT = re.compile(r"[0-9]{1,18}")
 _PERCENT = re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,6})?")
+_FILES_ZH = {"before": "旧版 before", "after": "新版 after", "contract": "契约 contract"}
+_ROLES_ZH = {"group": "分组", "numerator": "分子", "denominator": "分母"}
 
 
-def _label(value, where):
-    if (not isinstance(value, str) or not value or value != value.strip()
-            or any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
-                   for c in value)):
-        raise InputError(f"{where}: expected nonblank, unpadded text without controls")
+def _error(where, en, zh, record=None, role=None, column=None):
+    # Locations consist only of schema names and positions, never file contents.
+    location = _FILES_ZH.get(where, where)
+    if record is not None:
+        where += f" record {record}"
+        location += f" 第 {record} 条记录"
+    if role:
+        where += f" {role}"
+        location += f"的{_ROLES_ZH[role]}"
+    if column is not None:
+        where += f" header column {column}"
+        location += f" 表头第 {column} 列"
+    return InputError(f"{where}: {en}", f"{location}：{zh}")
 
 
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise InputError("contract: duplicate JSON key")
-        result[key] = value
-    return result
+def _label(value, where, record=None, column=None):
+    if isinstance(value, str) and value and value == value.strip():
+        if value.isascii() and value.isprintable():
+            return
+        if not any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+                   for c in value):
+            return
+    raise _error(where, "expected nonblank, unpadded text without controls",
+                 "请填写非空文本，去掉首尾空白、控制符和格式字符。",
+                 record, "group" if record is not None else None, column)
 
 
-def _fields(obj, where, required, optional=()):
-    if not isinstance(obj, dict):
-        raise InputError(f"{where}: expected a JSON object")
+class _ObjectPairs(tuple):
+    """Preserve duplicate JSON fields until we know the object's schema path."""
+
+
+def _fields(pairs, where, required, optional=()):
+    if not isinstance(pairs, _ObjectPairs):
+        raise _error(where, "expected a JSON object", "需要 JSON 对象，请用花括号包住字段。")
+    obj = {}
+    for i, (key, value) in enumerate(pairs, 1):
+        if key in obj:
+            raise _error(where, f"duplicate JSON key at field {i}. Keep one occurrence.",
+                         f"第 {i} 个字段的键名重复，请只保留一项。")
+        obj[key] = value
     for key in required:
         if key not in obj:
-            raise InputError(f"{where}: missing {key}")
-    if obj.keys() - set(required) - set(optional):
-        raise InputError(f"{where}: unknown field")
+            raise _error(where, f"missing {key}. Add it or check the spelling.",
+                         f"缺少 {key}，请补齐或检查拼写。")
+    for i, key in enumerate(obj, 1):
+        if key not in required and key not in optional:
+            allowed = ", ".join(required + optional)
+            raise _error(where, f"unknown field at position {i}. Allowed fields are {allowed}.",
+                         f"第 {i} 个字段无法识别。可用字段为 {allowed}。")
+    return obj
 
 
-def _validate_spec(spec, where):
-    _fields(spec, where, _LABELS + ("include", "places"), ("reported_percent",))
+def _validate_spec(pairs, where):
+    spec = _fields(pairs, where, _LABELS + ("include", "places"), ("reported_percent",))
     for key in _LABELS:
         _label(spec[key], f"{where}.{key}")
     if len({spec[key] for key in _COLUMNS}) != len(_COLUMNS):
-        raise InputError(f"{where}: group, numerator and denominator columns must differ")
+        raise _error(where, "group, numerator and denominator columns must differ",
+                     "请将 group、numerator 和 denominator 分别对应到不同的列。")
     keys = spec["include"]
     if not isinstance(keys, list) or not keys:
-        raise InputError(f"{where}.include: expected a nonempty array")
+        raise _error(f"{where}.include", "expected a nonempty array of group keys",
+                     "请用数组列出计入的分组，至少填写一个分组键。")
+    seen = {}
     for i, key in enumerate(keys):
         _label(key, f"{where}.include[{i}]")
-    if len(set(keys)) != len(keys):
-        raise InputError(f"{where}.include: repeated group")
+        if key in seen:
+            raise _error(f"{where}.include[{i}]", f"repeated group from include[{seen[key]}]. "
+                         "List each group once.", f"与 include[{seen[key]}] 的分组重复，请只保留一项。")
+        seen[key] = i
     if type(spec["places"]) is not int or not 0 <= spec["places"] <= 6:
-        raise InputError(f"{where}.places: expected an integer from 0 to 6")
+        raise _error(f"{where}.places", "expected an integer from 0 to 6",
+                     "小数位数必须是 0 到 6 之间的整数。")
     if "reported_percent" in spec:
         value = spec["reported_percent"]
         # Parse as decimal text first. Fraction also accepts ratios and exponents.
         if (not isinstance(value, str) or not _PERCENT.fullmatch(value)
                 or Fraction(value) > 100):
-            raise InputError(f"{where}.reported_percent: expected a string from 0 to "
-                             "100 with at most 6 decimal places, without %")
+            raise _error(f"{where}.reported_percent", "expected a string from 0 to "
+                         "100 with at most 6 decimal places, without %",
+                         "请用双引号填写 0 到 100 的数字字符串，最多 6 位小数，不带百分号。")
+    return spec
 
 
 def _open(path, where):
     try:
         if not path.is_file():
-            raise InputError(f"{where}: expected a regular file")
+            raise _error(where, "expected a regular file. Check the path and filename.",
+                         "未找到普通文件，请检查路径和文件名。")
         return path.open("r", encoding="utf-8-sig", newline="")
     except OSError:
-        raise InputError(f"{where}: cannot open file") from None
+        raise _error(where, "cannot open file. Check the path and read permissions.",
+                     "无法打开文件，请检查路径和读取权限。") from None
 
 
 def _contract(path):
     try:
         with _open(path, "contract") as stream:
-            obj = json.load(stream, object_pairs_hook=_unique_object)
+            pairs = json.load(stream, object_pairs_hook=_ObjectPairs)
     except InputError:
         raise
     except json.JSONDecodeError as exc:
-        raise InputError(f"contract: invalid JSON at line {exc.lineno}, "
-                         f"column {exc.colno}") from None
-    except (OSError, ValueError, RecursionError):
-        raise InputError("contract: cannot read UTF-8 JSON") from None
+        raise _error("contract", f"invalid JSON at line {exc.lineno}, column {exc.colno}. "
+                     "Check commas, quotes and brackets.",
+                     f"第 {exc.lineno} 行第 {exc.colno} 列附近 JSON 无效，请检查逗号、引号和括号。") from None
+    except UnicodeError:
+        raise _error("contract", "cannot read UTF-8 JSON. Save the contract as UTF-8.",
+                     "无法读取 UTF-8 JSON，请将契约重新保存为 UTF-8。") from None
+    except OSError:
+        raise _error("contract", "cannot read JSON file. Check file access.",
+                     "无法读取 JSON 文件，请检查文件是否可访问。") from None
+    except (ValueError, RecursionError):
+        raise _error("contract", "invalid JSON. Check nesting and number lengths.",
+                     "JSON 无效，请检查嵌套层数和数字长度。") from None
 
-    _fields(obj, "contract", ("version", "metric", "before", "after"))
+    obj = _fields(pairs, "contract", ("version", "metric", "before", "after"))
     if type(obj["version"]) is not int or obj["version"] != 1:
-        raise InputError("contract.version: expected integer 1")
+        raise _error("contract.version", "expected integer 1", "请填写整数 1。")
     _label(obj["metric"], "contract.metric")
     for name in ("before", "after"):
-        _validate_spec(obj[name], f"contract.{name}")
+        obj[name] = _validate_spec(obj[name], f"contract.{name}")
     return obj
 
 
-def _count(value, where):
+def _count(value, name, number, role):
     if not _COUNT.fullmatch(value):
-        raise InputError(f"{where}: expected 1 to 18 unsigned ASCII digits")
+        raise _error(name, "expected 1 to 18 unsigned ASCII digits",
+                     "请填写 1 到 18 位半角数字，不带符号或分隔符。", number, role)
     return int(value)
 
 
 def _read_rows(reader, spec, name):
     header = next(reader, None)
     if not header:
-        raise InputError(f"{name}: missing header")
+        raise _error(name, "missing header. Put column names on the first line.",
+                     "缺少表头，请在首行填写列名。")
+    positions = {}
     for i, field in enumerate(header, 1):
-        _label(field, f"{name} header column {i}")
-    if len(set(header)) != len(header):
-        raise InputError(f"{name}: duplicate header")
+        _label(field, name, column=i)
+        if field in positions:
+            first = positions[field] + 1
+            raise _error(name, f"duplicate header in columns {first} and {i}. Use unique names.",
+                         f"表头第 {first} 列和第 {i} 列重名，请使用不同列名。")
+        positions[field] = i - 1
     indices = {}
     for role in _COLUMNS:
-        if spec[role] not in header:
-            raise InputError(f"{name}: missing {role} column")
-        indices[role] = header.index(spec[role])
+        if spec[role] not in positions:
+            raise _error(name, f"missing {role} column. Match {name}.{role} to the exact "
+                         "CSV header and check the comma separator.",
+                         f"找不到{_ROLES_ZH[role]}列，请核对 {name}.{role} 与表头是否完全一致，并用逗号分列。")
+        indices[role] = positions[spec[role]]
 
     included = set(spec["include"])
-    seen = set()
+    seen = {}
     counts = {}
     for number, row in enumerate(reader, 2):
-        where = f"{name} record {number}"
+        if not row or (len(row) == 1 and not row[0].strip()):
+            raise _error(name, "blank record. Remove the empty line.", "请删除空行。", number)
         if len(row) != len(header):
-            raise InputError(f"{where}: expected {len(header)} fields")
+            raise _error(name, f"expected {len(header)} fields, got {len(row)}. "
+                         "Check commas and double quotes.",
+                         f"应有 {len(header)} 列，实际 {len(row)} 列，请检查逗号和双引号。", number)
         key = row[indices["group"]]
-        _label(key, f"{where} group")
+        _label(key, name, number)
         if key in seen:
-            raise InputError(f"{where}: duplicate group")
-        seen.add(key)
+            raise _error(name, f"duplicate group from record {seen[key]}. Use one row per group.",
+                         f"与第 {seen[key]} 条记录的分组重复，每组请只保留一条记录。", number)
+        seen[key] = number
         if key in included:
-            n = _count(row[indices["numerator"]], f"{where} numerator")
-            d = _count(row[indices["denominator"]], f"{where} denominator")
+            n = _count(row[indices["numerator"]], name, number, "numerator")
+            d = _count(row[indices["denominator"]], name, number, "denominator")
             if n > d:
-                raise InputError(f"{where}: numerator exceeds denominator")
+                raise _error(name, "numerator exceeds denominator. Check counts and column mapping.",
+                             "分子大于分母，请核对计数与列名映射。", number)
             counts[key] = [n, d]
     for i, key in enumerate(spec["include"]):
         if key not in counts:
-            raise InputError(f"{name}: missing group from include[{i}]")
+            raise _error(name, f"missing group from include[{i}]. Check case and leading zeros.",
+                         f"找不到 include[{i}] 指定的分组，请核对大小写和前导零。")
     return counts, len(seen) - len(counts)
 
 
@@ -148,14 +215,22 @@ def _side(path, spec, name):
             reader = csv.reader(stream, strict=True)
             counts, excluded = _read_rows(reader, spec, name)
     except csv.Error:
-        raise InputError(f"{name}: invalid CSV near line {reader.line_num}") from None
-    except (UnicodeError, OSError):
-        raise InputError(f"{name}: cannot read UTF-8 CSV") from None
+        raise _error(name, f"invalid CSV near line {reader.line_num}. "
+                     "Check double quotes and field length.",
+                     f"第 {reader.line_num} 行附近的 CSV 无效，请检查双引号和字段长度。") from None
+    except UnicodeError:
+        raise _error(name, "cannot read UTF-8 CSV. Export the CSV as UTF-8.",
+                     "无法读取 UTF-8 CSV，请将 CSV 重新导出为 UTF-8。") from None
+    except OSError:
+        raise _error(name, "cannot read CSV file. Check file access.",
+                     "无法读取 CSV 文件，请检查文件是否可访问。") from None
 
     n = sum(pair[0] for pair in counts.values())
     d = sum(pair[1] for pair in counts.values())
     if d == 0:
-        raise InputError(f"{name}: included denominator total must be positive")
+        raise _error(name, "included denominator total must be positive. "
+                     f"Check {name}.include and {name}.denominator.",
+                     f"计入分组的合计分母必须大于 0，请核对 {name}.include 和 {name}.denominator。")
     raw = Fraction(100 * n, d)
     scale = 10 ** spec["places"]
     # Rates are nonnegative, so floor(x + 1/2) implements half-up exactly.

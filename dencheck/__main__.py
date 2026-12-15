@@ -9,44 +9,141 @@ from pathlib import Path
 from . import __version__
 from .core import InputError, compare
 from .display import text_report
+from .output import write_report
 from .report import render
 
 
-def _parser():
+def _language(argv):
+    # Help and argument errors may occur before argparse reaches --lang.
+    probe = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    probe.add_argument("--lang")
+    try:
+        opts, _ = probe.parse_known_args(argv)
+    except argparse.ArgumentError:
+        return "en"
+    return "zh" if opts.lang == "zh" else "en"
+
+
+def _start(zh):
+    command = ("py -3" if os.name == "nt" else "python3") + " -m dencheck"
+    suffix = " --lang zh" if zh else ""
+    intro = ("内置示例故意改变分母，预期结果为「需复核」（退出码 1）。" if zh else
+             "Try a changed denominator. Expect REVIEW (exit 1) in the demo.")
+    return (f"{intro}\n"
+            f"  {command} --demo{suffix}\n"
+            f"  {command} BEFORE.csv AFTER.csv --contract FILE.json{suffix}\n"
+            f"  {command} --help{suffix}")
+
+
+def _parser(zh):
+    def tr(en, cn):
+        return cn if zh else en
+
     parser = argparse.ArgumentParser(
-        prog="dencheck",
-        description="Explain a rate change from two CSV summaries and a JSON contract.",
-        epilog="Exit codes: 0 comparable, 1 review, 2 invalid input or I/O error.",
-        allow_abbrev=False,
+        prog="dencheck", usage=argparse.SUPPRESS, allow_abbrev=False,
+        add_help=False, exit_on_error=False, formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=tr("Explain a rate change from two CSV summaries and a JSON contract.",
+                       "用两版 CSV 汇总表与 JSON 分母契约解释比例变化。")
+        + "\n\n" + tr("Usage", "用法") + "\n" + _start(zh),
+        epilog=tr("Exit codes  0 comparable, 1 review, 2 input or I/O error, 130 interrupted.",
+                  "退出码  0 可比较，1 需复核，2 输入或读写错误，130 已中断。"),
     )
-    parser.add_argument("before", type=Path, metavar="BEFORE.csv")
-    parser.add_argument("after", type=Path, metavar="AFTER.csv")
-    parser.add_argument("--contract", type=Path, required=True, metavar="FILE.json")
-    parser.add_argument("--html", type=Path, metavar="FILE.html",
-                        help="also create a new local HTML report (no overwrite)")
-    parser.add_argument("--format", choices=["text", "json"], default="text",
-                        help="stdout format (default: text)")
-    parser.add_argument("--lang", choices=["en", "zh"], default="en",
-                        help="language for text and HTML (default: en)")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("files", type=Path, nargs="*", help=argparse.SUPPRESS)
+    options = parser.add_argument_group(tr("Options", "选项"))
+    options.add_argument("--demo", action="store_true",
+                         help=tr("use bundled examples instead of input files", "用内置示例，无需输入文件"))
+    options.add_argument("--contract", type=Path, metavar="FILE.json",
+                         help=tr("denominator contract for your two CSVs", "两版 CSV 的分母契约"))
+    options.add_argument("--html", type=Path, metavar="FILE.html",
+                         help=tr("create a local report without overwriting", "另存本地报告，不覆盖已有文件"))
+    options.add_argument("--format", choices=["text", "json"], default="text",
+                         help=tr("stdout format (default text)", "终端输出格式（默认 text）"))
+    options.add_argument("--lang", choices=["en", "zh"], default="en",
+                         help=tr("language for help, text and HTML (default en)", "帮助、文本和 HTML 语言（默认 en）"))
+    options.add_argument("-h", "--help", action="help", help=tr("show this help", "显示帮助"))
+    options.add_argument("--version", action="version", version=f"%(prog)s {__version__}",
+                         help=tr("show the version", "显示版本号"))
     return parser
 
 
-def _private_file(path, flags):
-    return os.open(path, flags, 0o600)
+def _error(message, code=2):
+    print(f"dencheck: {message}", file=sys.stderr)
+    return code
 
 
-def _write_report(destination, html):
-    # Windows can follow a dangling final symlink even with mode "x".
-    # Inspect the entry itself, then keep exclusive creation for new files.
+def _run(argv, lang):
+    zh = lang == "zh"
+
+    def tr(en, cn):
+        return cn if zh else en
+
+    # Older argparse versions can reinterpret names after -- on their second pass.
+    end = argv.index("--") if "--" in argv else len(argv)
     try:
-        destination.lstat()
-    except FileNotFoundError:
-        pass
+        args, unknown = _parser(zh).parse_known_intermixed_args(argv[:end])
+    except argparse.ArgumentError as exc:
+        hints = {
+            "--format": tr("Use --format text or --format json.", "请用 --format text 或 --format json。"),
+            "--lang": tr("Use --lang en or --lang zh.", "请用 --lang en 或 --lang zh。"),
+            "--contract": tr("Supply --contract FILE.json.", "请用 --contract 指定 JSON 契约文件。"),
+            "--html": tr("Supply --html FILE.html.", "请用 --html 指定报告文件名。"),
+        }
+        return _error(hints.get(exc.argument_name, tr("Check options with --help.", "请用 --help 核对选项。")))
+    args.files.extend(map(Path, argv[end + 1:]))
+    if unknown or len(args.files) > 2:
+        return _error(tr("Unknown option or extra argument. Check --help.",
+                         "有未知选项或多余参数，请用 --help 核对。"))
+    if args.demo:
+        if args.files or args.contract:
+            return _error(tr("Do not combine --demo with CSV files or --contract.",
+                             "--demo 不能与 CSV 路径或 --contract 一起使用。"))
+        examples = Path(__file__).resolve().parents[1] / "examples"
+        args.files = [examples / "before.csv", examples / "after.csv"]
+        args.contract = examples / "scope.json"
+    elif not args.files and not args.contract:
+        print(_start(zh), file=sys.stderr)
+        return 2
+    elif len(args.files) != 2 or not args.contract:
+        return _error(tr("Provide BEFORE.csv AFTER.csv --contract FILE.json or use --demo.",
+                         "请依次提供旧版和新版 CSV 及 --contract FILE.json，或用 --demo。"))
+    if args.html and args.html.suffix.lower() not in {".html", ".htm"}:
+        return _error(tr("--html requires a .html or .htm extension.",
+                         "--html 文件名请用 .html 或 .htm 后缀。"))
+
+    try:
+        result = compare(*args.files, args.contract)
+    except InputError as exc:
+        return _error(exc.describe(lang))
+    except UnicodeError:
+        return _error(tr("Check that the CSVs and contract use UTF-8.", "请将 CSV 和契约保存为 UTF-8。"))
+    except OSError:
+        return _error(tr("Check input file paths and read permissions.", "请检查输入文件路径和读取权限。"))
+
+    if args.format == "json":
+        output = json.dumps(result, ensure_ascii=False, indent=2)
     else:
-        raise FileExistsError
-    with open(destination, "x", encoding="utf-8", opener=_private_file) as file:
-        file.write(html)
+        output = text_report(result, lang)
+        if args.demo:
+            output = tr("Demo with synthetic data. Expect REVIEW (exit 1).",
+                        "合成数据示例，预期结果为「需复核」（退出码 1）。") + "\n" + output
+    if args.html:
+        try:
+            write_report(args.html, render(result, lang))
+        except FileExistsError:
+            return _error(tr("HTML destination already exists. Choose a new name or omit --html.",
+                             "HTML 目标已存在。请换一个文件名或去掉 --html。"))
+        except (FileNotFoundError, NotADirectoryError):
+            return _error(tr("Choose an existing directory for --html.", "请为 --html 选择已有的目录。"))
+        except OSError:
+            return _error(tr("Cannot save HTML. Choose a writable local directory. "
+                             "macOS and Linux need hard link support.",
+                             "无法保存 HTML。请选择可写的本地目录。macOS 和 Linux 需要硬链接支持。"))
+    try:
+        print(output, flush=True)
+    except OSError:
+        return _error(tr("Cannot write to standard output. Check the output destination.",
+                         "无法写入标准输出，请检查输出目标。"))
+    return 1 if result["status"] == "review" else 0
 
 
 def main(argv=None):
@@ -54,34 +151,13 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
-    args = _parser().parse_args(argv)
-    operation = "read the CSV files or contract"
+    argv = sys.argv[1:] if argv is None else list(argv)
+    lang = _language(argv)
     try:
-        if args.html and args.html.suffix.lower() not in {".html", ".htm"}:
-            raise InputError("--html requires a .html or .htm extension.")
-        result = compare(args.before, args.after, args.contract)
-        if args.format == "json":
-            output = json.dumps(result, ensure_ascii=False, indent=2)
-        else:
-            output = text_report(result, args.lang)
-        if args.html:
-            operation = "create the HTML report"
-            _write_report(args.html, render(result, args.lang))
-        operation = "write standard output"
-        print(output, flush=True)
-    except InputError as exc:
-        print(f"dencheck: {exc}", file=sys.stderr)
-        return 2
-    except UnicodeError:
-        print("dencheck: check that the CSV files and contract use valid UTF-8.", file=sys.stderr)
-        return 2
-    except FileExistsError:
-        print("dencheck: HTML destination already exists. Choose a new name.", file=sys.stderr)
-        return 2
-    except OSError as exc:
-        print(f"dencheck: cannot {operation} ({exc.strerror or 'I/O error'}).", file=sys.stderr)
-        return 2
-    return 1 if result["status"] == "review" else 0
+        return _run(argv, lang)
+    except KeyboardInterrupt:
+        return _error("操作中断，未完成。请检查输出和报告文件。" if lang == "zh" else
+                      "Interrupted before completion. Check the output and any report file.", 130)
 
 
 if __name__ == "__main__":
