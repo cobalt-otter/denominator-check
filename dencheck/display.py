@@ -83,6 +83,12 @@ def finding(result, lang):
         return tr("Rounding hid a change in the underlying rate.", "舍入掩盖了实际比例的变化。")
     if raw == "0":
         return tr("The rate is unchanged before and after rounding.", "两版比例在舍入前后均一致。")
+    if (Fraction(raw) < 0) != (Fraction(shown) < 0):
+        return tr(
+            "Rounding makes the displayed rate move in the opposite direction. "
+            "Compare both rates at the same precision.",
+            "舍入后显示值与实际比例的变化方向相反。请用相同的小数位数比较两版比例。",
+        )
     return tr(
         "Read the change in percentage points. Each group is weighted by its denominator.",
         "变化以百分点表示。每个分组的权重取决于该组的分母。",

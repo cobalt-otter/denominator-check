@@ -171,6 +171,28 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(result["effects"][key], "0")
         self.assertEqual(result["delta"]["displayed"], "-135/2")
 
+    def test_rounding_can_reverse_the_direction_of_change(self):
+        coarse = self.root / "coarse.csv"
+        fine = self.root / "fine.csv"
+        coarse.write_text("key,n,d\nA,795,1000\n", encoding="utf-8")
+        fine.write_text("key,n,d\nA,796,1000\n", encoding="utf-8")
+        rule = dict(group="key", numerator="n", denominator="d",
+                    population="scheduled", include=["A"])
+        contract = self.root / "rules.json"
+        for before, after, lang, warning in (
+            (coarse, fine, "en", "opposite direction"),
+            (fine, coarse, "zh", "方向相反"),
+        ):
+            with self.subTest(lang=lang):
+                spec = dict(version=1, metric="Rate",
+                            before=dict(rule, places=int(before == fine)),
+                            after=dict(rule, places=int(after == fine)))
+                contract.write_text(json.dumps(spec), encoding="utf-8")
+                report = self.root / f"{lang}.html"
+                text = self.cli(0, contract, before, after, ["--lang", lang, "--html", report])
+                self.assertIn(warning, text)
+                self.assertIn(warning, report.read_text(encoding="utf-8"))
+
     def test_hidden_change_and_tiny_nonzero_effect(self):
         old = self.root / "old.csv"
         new = self.root / "new.csv"
