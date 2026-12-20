@@ -7,7 +7,7 @@ remaining discrepancy. It works offline with the Python standard library.
 
 **同名比例，分母还是同一个吗？** 用两份 CSV 汇总表和一份 JSON 契约，把显示值的差异逐项算清楚。只需分组计数，无需明细数据。可生成离线中文报告。
 
-[中文指南](docs/zh-CN.md) · [Calculation](docs/method.md) · [Test evidence](docs/verification.md) · [Prior art](PRIOR-ART.md) · [MIT](LICENSE)
+[中文指南](docs/zh-CN.md) · [Calculation](docs/method.md) · [Test evidence](docs/verification.md) · [Prior art](PRIOR-ART.md) · [MITNC-1.0](LICENSE)
 
 ## A report worth checking
 
@@ -141,3 +141,5 @@ also checks metric definitions and compares audits. Our narrow question is
 how much of the difference between two displayed percentages comes from
 each count, group boundary and rounding decision. See the
 [comparison and search notes](PRIOR-ART.md).
+
+本分支中本项目有权授权的原创材料使用 [MITNC-1.0](LICENSE)。已发布的旧版、第三方组件和单独标注许可的快照，均保留各自的原许可。
