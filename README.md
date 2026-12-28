@@ -160,3 +160,10 @@ is published atomically without replacing an existing file or symlink (`.csv` su
 required). When combined with `--html`, both destinations are checked before either
 file is written. Run `--print-schema` alone to print a draft 2020-12 JSON Schema of the
 contract to stdout (exit 0); combining it with input files or output options exits 2.
+
+
+## JSON export and maximum-change gating (1.3.0)
+
+`--json-out NEW.json` writes the complete comparison object (`ensure_ascii=False, indent=2` plus newline) to a new `.json` file without replacing existing files or symlinks. With `--groups-csv` and `--html`, all destinations are preflighted before any file is written and published in groups -> JSON -> HTML order; if a later write fails, files published by this run are rolled back by matching `(st_dev, st_ino)` identity. Preflight/write errors exit 2 with empty stdout and no echoed paths.
+
+`--max-delta-pp PP` accepts a non-negative plain decimal (at most 2 decimal places) and sets exit code to `1` when `abs(Fraction(result["delta"]["raw"])) > PP` (equality passes). Review stays exit 1, exit codes 2/130 are unchanged, and report files and stdout are still produced on a gate exit 1. Combining either option with `--print-schema` exits 2.

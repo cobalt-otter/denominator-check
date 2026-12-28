@@ -11,3 +11,9 @@
   without reading or writing files. Combining it with input files, `--demo`, `--contract`, `--html`
   or `--groups-csv` returns exit 2 without stdout output.
 - Bump `dencheck.__version__` to 1.2.0.
+
+## 1.3.0
+
+- Add `--json-out NEW.json` exclusive atomic JSON export with unified preflight and inode-matched rollback alongside `--groups-csv` and `--html`.
+- Add `--max-delta-pp PP` exact-threshold exit-code gate on `abs(Fraction(result["delta"]["raw"]))`.
+- Bump `dencheck.__version__` to 1.3.0.

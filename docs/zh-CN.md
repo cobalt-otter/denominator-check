@@ -116,3 +116,10 @@ python3 -m dencheck old.csv new.csv --contract rules.json --lang zh --html check
 `--groups-csv` 与 `--html` 一样拒绝覆盖已有文件或符号链接，先写同目录临时文件并落盘后再独占发布。两者同时使用时会在写任何文件前先检查两个目标路径；若 HTML 已存在，CSV 也不会生成。macOS 和 Linux 目录需支持硬链接。所有输出参数错误返回 2，且终端标准输出为空。
 
 单独运行 `python3 -m dencheck --print-schema` 会向标准输出打印契约的 draft 2020-12 JSON Schema（退出码 0，不读写文件），可用于编辑器补全或外部工具生成契约。它不能与位置 CSV、 `--demo`、`--contract`、`--html` 或 `--groups-csv` 同用，否则返回退出码 2。标签首尾空白、三列名互异和 `reported_percent <= 100` 的数值上限仍由程序本身严格校验。
+
+
+## 完整 JSON 另存与变化幅度门控（1.3.0）
+
+`--json-out NEW.json` 将完整比较结果原子排他写入新 `.json` 文件，与 `--groups-csv`、`--html` 统一预检并按分组 CSV、JSON、HTML 顺序发布；后续写入失败时按 inode 回滚本次已发布文件，已被替换的文件不动。失败返回 2 且 stdout 为空、不回显路径。
+
+`--max-delta-pp PP` 接收非负普通十进制阈值（最多两位小数），当舍入前百分点差的绝对值严格大于阈值时退出码为 1（等于阈值通过）。review 仍为 1，输入/IO 错误仍为 2，报告与正常输出照常生成。

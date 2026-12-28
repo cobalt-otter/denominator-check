@@ -1,6 +1,7 @@
-"""Publish complete HTML or group CSV files without replacing another file."""
+"""Publish complete HTML, JSON or group CSV files without replacing another file."""
 
 import csv
+import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -39,6 +40,39 @@ def write_report(destination: Path, html: str) -> None:
 
         # Both operations fail if a competing writer claimed the name.
         # POSIX rename would replace that file, so publish with a hard link.
+        if os.name == "nt":
+            os.rename(staged, destination)
+            staged = None
+        else:
+            os.link(staged, destination)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
+def write_json(destination: Path, result) -> None:
+    """Write the full result as UTF-8 JSON with exclusive atomic publication."""
+    if destination.suffix.lower() != ".json":
+        raise ValueError("JSON destination requires a .json suffix")
+
+    try:
+        destination.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise FileExistsError
+
+    staged = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
+                                delete=False, dir=destination.parent,
+                                prefix=".dencheck-", suffix=".part") as stream:
+            staged = Path(stream.name)
+            json.dump(result, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+
         if os.name == "nt":
             os.rename(staged, destination)
             staged = None

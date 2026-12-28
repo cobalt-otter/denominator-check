@@ -1,16 +1,22 @@
 """Command-line interface for dencheck."""
 
 import argparse
+from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 from . import __version__
 from .core import InputError, compare, contract_schema
 from .display import text_report
-from .output import write_groups, write_report
+from .output import write_groups, write_json, write_report
 from .report import render
+
+
+_DELTA_LIMIT_RE = re.compile(r"[0-9]+(?:\.[0-9]{1,2})?")
 
 
 def _language(argv):
@@ -59,6 +65,12 @@ def _parser(zh):
     options.add_argument("--groups-csv", dest="groups_csv", type=Path, metavar="NEW.csv",
                          help=tr("create a per-group CSV without overwriting",
                                  "另存各分组贡献 CSV，不覆盖已有文件"))
+    options.add_argument("--json-out", dest="json_out", type=Path, metavar="NEW.json",
+                         help=tr("create a full JSON result file without overwriting",
+                                 "另存完整 JSON 结果文件，不覆盖已有文件"))
+    options.add_argument("--max-delta-pp", dest="max_delta_pp", metavar="PP",
+                         help=tr("exit 1 when abs(raw delta in pp) exceeds this non-negative threshold",
+                                 "舍入前百分点差绝对值超过该非负阈值时退出码置 1"))
     options.add_argument("--print-schema", action="store_true",
                          help=tr("print the contract JSON Schema and exit",
                                  "打印契约的 JSON Schema 后退出"))
@@ -77,13 +89,50 @@ def _error(message, code=2):
     return code
 
 
-def _destination_error(destination, suffixes, option, tr):
-    if destination.suffix.lower() not in suffixes:
+def _output_message(option, kind, tr):
+    if kind == "suffix":
         if option == "--groups-csv":
             return tr("--groups-csv requires a .csv extension.",
                       "--groups-csv 文件名请用 .csv 后缀。")
+        if option == "--json-out":
+            return tr("--json-out requires a .json extension.",
+                      "--json-out 文件名请用 .json 后缀。")
         return tr("--html requires a .html or .htm extension.",
                   "--html 文件名请用 .html 或 .htm 后缀。")
+    if kind == "exists":
+        if option == "--groups-csv":
+            return tr("Groups CSV destination already exists. Choose a new name or omit --groups-csv.",
+                      "分组 CSV 目标已存在。请换一个文件名或去掉 --groups-csv。")
+        if option == "--json-out":
+            return tr("JSON destination already exists. Choose a new name or omit --json-out.",
+                      "JSON 目标已存在。请换一个文件名或去掉 --json-out。")
+        return tr("HTML destination already exists. Choose a new name or omit --html.",
+                  "HTML 目标已存在。请换一个文件名或去掉 --html。")
+    if kind == "parent":
+        if option == "--groups-csv":
+            return tr("Choose an existing directory for --groups-csv.",
+                      "请为 --groups-csv 选择已有的目录。")
+        if option == "--json-out":
+            return tr("Choose an existing directory for --json-out.",
+                      "请为 --json-out 选择已有的目录。")
+        return tr("Choose an existing directory for --html.",
+                  "请为 --html 选择已有的目录。")
+    if option == "--groups-csv":
+        return tr("Cannot save groups CSV. Choose a writable local directory. "
+                  "macOS and Linux need hard link support.",
+                  "无法保存分组 CSV。请选择可写的本地目录。macOS 和 Linux 需要硬链接支持。")
+    if option == "--json-out":
+        return tr("Cannot save JSON. Choose a writable local directory. "
+                  "macOS and Linux need hard link support.",
+                  "无法保存 JSON。请选择可写的本地目录。macOS 和 Linux 需要硬链接支持。")
+    return tr("Cannot save HTML. Choose a writable local directory. "
+              "macOS and Linux need hard link support.",
+              "无法保存 HTML。请选择可写的本地目录。macOS 和 Linux 需要硬链接支持。")
+
+
+def _destination_error(destination, suffixes, option, tr):
+    if destination.suffix.lower() not in suffixes:
+        return _output_message(option, "suffix", tr)
     try:
         destination.lstat()
     except FileNotFoundError:
@@ -92,18 +141,31 @@ def _destination_error(destination, suffixes, option, tr):
         return tr("Check output path access and parent directory.",
                   "请检查输出路径与父目录的访问权限。")
     else:
-        if option == "--groups-csv":
-            return tr("Groups CSV destination already exists. Choose a new name or omit --groups-csv.",
-                      "分组 CSV 目标已存在。请换一个文件名或去掉 --groups-csv。")
-        return tr("HTML destination already exists. Choose a new name or omit --html.",
-                  "HTML 目标已存在。请换一个文件名或去掉 --html。")
+        return _output_message(option, "exists", tr)
     if not destination.parent.is_dir():
-        if option == "--groups-csv":
-            return tr("Choose an existing directory for --groups-csv.",
-                      "请为 --groups-csv 选择已有的目录。")
-        return tr("Choose an existing directory for --html.",
-                  "请为 --html 选择已有的目录。")
+        return _output_message(option, "parent", tr)
     return None
+
+
+def _delta_limit(text):
+    """Parse a non-negative plain decimal with at most two places, exactly."""
+    if len(text) > 32 or _DELTA_LIMIT_RE.fullmatch(text) is None:
+        raise ValueError("invalid delta threshold")
+    return Fraction(Decimal(text))
+
+
+def _rollback(published):
+    """Best-effort removal of files this run published, matched by inode.
+
+    A path whose inode changed was replaced by someone else and is left alone.
+    """
+    for destination, st_dev, st_ino in reversed(published):
+        try:
+            info = destination.lstat()
+            if info.st_dev == st_dev and info.st_ino == st_ino:
+                destination.unlink()
+        except OSError:
+            pass
 
 
 def _run(argv, lang):
@@ -124,12 +186,16 @@ def _run(argv, lang):
             "--contract": tr("Supply --contract FILE.json.", "请用 --contract 指定 JSON 契约文件。"),
             "--html": tr("Supply --html FILE.html.", "请用 --html 指定报告文件名。"),
             "--groups-csv": tr("Supply --groups-csv NEW.csv.", "请用 --groups-csv 指定输出 CSV 文件名。"),
+            "--json-out": tr("Supply --json-out NEW.json.", "请用 --json-out 指定输出 JSON 文件名。"),
+            "--max-delta-pp": tr("Supply --max-delta-pp PP with a non-negative decimal.",
+                                 "请用 --max-delta-pp 指定非负十进制阈值。"),
         }
         return _error(hints.get(exc.argument_name, tr("Check options with --help.", "请用 --help 核对选项。")))
     args.files.extend(map(Path, argv[end + 1:]))
     if args.print_schema:
         if (unknown or args.files or args.demo or args.contract is not None
-                or args.html is not None or args.groups_csv is not None):
+                or args.html is not None or args.groups_csv is not None
+                or args.json_out is not None or args.max_delta_pp is not None):
             return _error(tr("Do not combine --print-schema with input files, --demo or output options.",
                              "请勿将 --print-schema 与输入文件、--demo 或输出选项一起使用。"))
         try:
@@ -156,8 +222,13 @@ def _run(argv, lang):
                          "请依次提供旧版和新版 CSV 及 --contract FILE.json，或用 --demo。"))
 
     if args.html and args.html.suffix.lower() not in {".html", ".htm"}:
-        return _error(tr("--html requires a .html or .htm extension.",
-                         "--html 文件名请用 .html 或 .htm 后缀。"))
+        return _error(_output_message("--html", "suffix", tr))
+
+    try:
+        max_delta = None if args.max_delta_pp is None else _delta_limit(args.max_delta_pp)
+    except (ValueError, InvalidOperation):
+        return _error(tr("--max-delta-pp requires a non-negative plain decimal with at most 2 decimal places, such as 0 or 1.5.",
+                         "--max-delta-pp 请填非负十进制数，最多两位小数，例如 0 或 1.5。"))
 
     try:
         result = compare(*args.files, args.contract)
@@ -168,9 +239,13 @@ def _run(argv, lang):
     except OSError:
         return _error(tr("Check input file paths and read permissions.", "请检查输入文件路径和读取权限。"))
 
+    # Unified preflight for all three exclusive targets: nothing is written until
+    # every suffix, lstat absence (including dangling links) and parent dir pass.
     outputs = []
     if args.groups_csv:
         outputs.append((args.groups_csv, {".csv"}, "--groups-csv"))
+    if args.json_out:
+        outputs.append((args.json_out, {".json"}, "--json-out"))
     if args.html:
         outputs.append((args.html, {".html", ".htm"}, "--html"))
     for destination, suffixes, option in outputs:
@@ -178,32 +253,33 @@ def _run(argv, lang):
         if problem is not None:
             return _error(problem)
 
-    if args.groups_csv:
-        try:
-            write_groups(args.groups_csv, result["groups"])
-        except FileExistsError:
-            return _error(tr("Groups CSV destination already exists. Choose a new name or omit --groups-csv.",
-                             "分组 CSV 目标已存在。请换一个文件名或去掉 --groups-csv。"))
-        except (FileNotFoundError, NotADirectoryError):
-            return _error(tr("Choose an existing directory for --groups-csv.",
-                             "请为 --groups-csv 选择已有的目录。"))
-        except (OSError, UnicodeError, ValueError):
-            return _error(tr("Cannot save groups CSV. Choose a writable local directory. "
-                             "macOS and Linux need hard link support.",
-                             "无法保存分组 CSV。请选择可写的本地目录。macOS 和 Linux 需要硬链接支持。"))
-
-    if args.html:
-        try:
-            write_report(args.html, render(result, lang))
-        except FileExistsError:
-            return _error(tr("HTML destination already exists. Choose a new name or omit --html.",
-                             "HTML 目标已存在。请换一个文件名或去掉 --html。"))
-        except (FileNotFoundError, NotADirectoryError):
-            return _error(tr("Choose an existing directory for --html.", "请为 --html 选择已有的目录。"))
-        except OSError:
-            return _error(tr("Cannot save HTML. Choose a writable local directory. "
-                             "macOS and Linux need hard link support.",
-                             "无法保存 HTML。请选择可写的本地目录。macOS 和 Linux 需要硬链接支持。"))
+    # Publish in groups -> json -> html order. Keep the writer signatures returning
+    # None; record each published inode afterwards and roll back only our own files.
+    published = []
+    try:
+        for destination, _, option in outputs:
+            try:
+                if option == "--groups-csv":
+                    write_groups(destination, result["groups"])
+                elif option == "--json-out":
+                    write_json(destination, result)
+                else:
+                    write_report(destination, render(result, lang))
+                info = destination.lstat()
+            except FileExistsError:
+                kind = "exists"
+            except (FileNotFoundError, NotADirectoryError):
+                kind = "parent"
+            except (OSError, UnicodeError, ValueError):
+                kind = "save"
+            else:
+                published.append((destination, info.st_dev, info.st_ino))
+                continue
+            _rollback(published)
+            return _error(_output_message(option, kind, tr))
+    except KeyboardInterrupt:
+        _rollback(published)
+        raise
 
     if args.format == "json":
         output = json.dumps(result, ensure_ascii=False, indent=2)
@@ -221,7 +297,11 @@ def _run(argv, lang):
     except OSError:
         return _error(tr("Cannot write to standard output. Check the output destination.",
                          "无法写入标准输出，请检查输出目标。"))
-    return 1 if result["status"] == "review" else 0
+
+    code = 1 if result["status"] == "review" else 0
+    if max_delta is not None and abs(Fraction(result["delta"]["raw"])) > max_delta:
+        code = 1
+    return code
 
 
 def main(argv=None):
