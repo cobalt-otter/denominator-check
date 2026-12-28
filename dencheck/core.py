@@ -1,11 +1,22 @@
 """Read two aggregate tables and reconcile their percentage-point difference."""
 
 import csv
+import io
 import json
+import os
 import re
+import stat
+import tempfile
 import unicodedata
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
+
+
+CONTRACT_LIMIT = 2 * 1024 * 1024
+CSV_LIMIT = 64 * 1024 * 1024
+INCLUDE_LIMIT = 50_000
+ROW_LIMIT = 200_000
 
 
 class InputError(ValueError):
@@ -90,6 +101,9 @@ def _validate_spec(pairs, where):
     if not isinstance(keys, list) or not keys:
         raise _error(f"{where}.include", "expected a nonempty array of group keys",
                      "请用数组列出计入的分组，至少填写一个分组键。")
+    if len(keys) > INCLUDE_LIMIT:
+        raise _error(f"{where}.include", f"at most {INCLUDE_LIMIT} groups are supported",
+                     f"计入分组最多支持 {INCLUDE_LIMIT} 个，请缩小范围。")
     seen = {}
     for i, key in enumerate(keys):
         _label(key, f"{where}.include[{i}]")
@@ -111,20 +125,54 @@ def _validate_spec(pairs, where):
     return spec
 
 
-def _open(path, where):
+@contextmanager
+def _open(path, where, max_bytes):
+    """Open once, verify descriptor and bound bytes before parsing text."""
+    stream = None
+    spool = None
     try:
-        if not path.is_file():
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        stream = os.fdopen(fd, "rb")
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
             raise _error(where, "expected a regular file. Check the path and filename.",
                          "未找到普通文件，请检查路径和文件名。")
-        return path.open("r", encoding="utf-8-sig", newline="")
+        if info.st_size > max_bytes:
+            raise _error(where, f"input exceeds the {max_bytes}-byte limit",
+                         f"输入文件超过 {max_bytes // 1024} KiB 大小限制。")
+        spool = tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024)
+        total = 0
+        while True:
+            chunk = stream.read(min(1024 * 1024, max_bytes + 1 - total))
+            if not chunk:
+                break
+            spool.write(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                raise _error(where, f"input exceeds the {max_bytes}-byte limit",
+                             f"输入文件超过 {max_bytes // 1024} KiB 大小限制。")
+        spool.seek(0)
+        wrapper = io.TextIOWrapper(spool, encoding="utf-8-sig", newline="")
+        spool = None  # owned by wrapper now
+        try:
+            yield wrapper
+        finally:
+            wrapper.close()
+    except InputError:
+        raise
     except OSError:
         raise _error(where, "cannot open file. Check the path and read permissions.",
                      "无法打开文件，请检查路径和读取权限。") from None
+    finally:
+        if stream is not None:
+            stream.close()
+        if spool is not None:
+            spool.close()
 
 
 def _contract(path):
     try:
-        with _open(path, "contract") as stream:
+        with _open(path, "contract", CONTRACT_LIMIT) as stream:
             pairs = json.load(stream, object_pairs_hook=_ObjectPairs)
     except InputError:
         raise
@@ -183,6 +231,9 @@ def _read_rows(reader, spec, name):
     seen = {}
     counts = {}
     for number, row in enumerate(reader, 2):
+        if number - 1 > ROW_LIMIT:
+            raise _error(name, f"CSV exceeds the {ROW_LIMIT}-row limit",
+                         f"CSV 数据行超过 {ROW_LIMIT} 行限制。")
         if not row or (len(row) == 1 and not row[0].strip()):
             raise _error(name, "blank record. Remove the empty line.", "请删除空行。", number)
         if len(row) != len(header):
@@ -211,7 +262,7 @@ def _read_rows(reader, spec, name):
 
 def _side(path, spec, name):
     try:
-        with _open(path, name) as stream:
+        with _open(path, name, CSV_LIMIT) as stream:
             reader = csv.reader(stream, strict=True)
             counts, excluded = _read_rows(reader, spec, name)
     except csv.Error:

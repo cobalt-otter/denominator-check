@@ -56,7 +56,7 @@ def _parser(zh):
                          help=tr("denominator contract for your two CSVs", "两版 CSV 的分母契约"))
     options.add_argument("--html", type=Path, metavar="FILE.html",
                          help=tr("create a local report without overwriting", "另存本地报告，不覆盖已有文件"))
-    options.add_argument("--format", choices=["text", "json"], default="text",
+    options.add_argument("--format", choices=["text", "json", "markdown"], default="text",
                          help=tr("stdout format (default text)", "终端输出格式（默认 text）"))
     options.add_argument("--lang", choices=["en", "zh"], default="en",
                          help=tr("language for help, text and HTML (default en)", "帮助、文本和 HTML 语言（默认 en）"))
@@ -83,7 +83,8 @@ def _run(argv, lang):
         args, unknown = _parser(zh).parse_known_intermixed_args(argv[:end])
     except argparse.ArgumentError as exc:
         hints = {
-            "--format": tr("Use --format text or --format json.", "请用 --format text 或 --format json。"),
+            "--format": tr("Use --format text, json or markdown.",
+                           "请用 --format text、json 或 markdown。"),
             "--lang": tr("Use --lang en or --lang zh.", "请用 --lang en 或 --lang zh。"),
             "--contract": tr("Supply --contract FILE.json.", "请用 --contract 指定 JSON 契约文件。"),
             "--html": tr("Supply --html FILE.html.", "请用 --html 指定报告文件名。"),
@@ -121,6 +122,10 @@ def _run(argv, lang):
 
     if args.format == "json":
         output = json.dumps(result, ensure_ascii=False, indent=2)
+    elif args.format == "markdown":
+        from .display import markdown_report
+
+        output = markdown_report(result, lang)
     else:
         output = text_report(result, lang)
         if args.demo:

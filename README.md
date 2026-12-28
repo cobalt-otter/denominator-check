@@ -9,6 +9,12 @@ remaining discrepancy. It works offline with the Python standard library.
 
 [中文指南](docs/zh-CN.md) · [Calculation](docs/method.md) · [Test evidence](docs/verification.md) · [Prior art](PRIOR-ART.md) · [MITNC-1.0](LICENSE)
 
+## Output formats and input bounds
+
+Use `--format text` (default), `--format json` or `--format markdown` (escaped Markdown summary for terminals, PRs or Job Summaries). `--html NEW.html` can still be combined with any format. Exit codes stay `0` comparable, `1` review and `2` invalid input/I/O. / 新增 `--format markdown` 输出适合粘贴到 PR 的转义摘要表，退出码不变。
+
+Safety bounds (exceeding any bound returns exit 2 without partial output): contract JSON ≤ 2 MiB, each CSV ≤ 64 MiB, `include` ≤ 50,000 groups, and ≤ 200,000 CSV data rows per file. Only regular non-FIFO files are read; files are opened once and verified from their descriptor. / 安全上限：契约 ≤2 MiB、每份 CSV ≤64 MiB、`include` ≤50,000 组、数据行 ≤200,000 行。
+
 ## A report worth checking
 
 Two delivery reports both say *On-time delivery*. One counts dispatched parcels on

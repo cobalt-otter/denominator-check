@@ -153,3 +153,39 @@ def text_report(result, lang):
         "各项贡献分别舍入，精确值见 JSON。",
     ))
     return "\n".join(lines)
+
+
+def _md_cell(value):
+    text = str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    text = text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return text.replace("|", "&#124;").replace("[", "&#91;").replace("]", "&#93;").replace("`", "&#96;")
+
+
+def markdown_report(result, lang):
+    """Compact Markdown summary sharing formatting and wording with text_report."""
+    def tr(en, zh):
+        return zh if lang == "zh" else en
+
+    review = result["status"] == "review"
+    heading = tr("REVIEW", "需复核") if review else tr("OK", "通过")
+    lines = [f"## Denominator Check · {heading} · {_md_cell(result['metric'])}", ""]
+    lines.append(f"- {_md_cell(finding(result, lang))}")
+    if review:
+        lines.append("- " + "；".join(_md_cell(flag_text(code, lang)) for code in result["flags"]))
+    lines.extend([
+        "",
+        f"| {tr('Side', '版本')} | {tr('Displayed', '显示比例')} | {tr('Rounded', '舍入值')} "
+        f"| n / d | {tr('Population', '总体')} |",
+        "| --- | --- | --- | --- | --- |",
+    ])
+    for key, label in (("before", tr("Before", "旧版")), ("after", tr("After", "新版"))):
+        side = result[key]
+        shown = str(side["reported_percent"]) + "%" if side["reported_percent"] is not None else fmt(side["rounded"], side["places"]) + "%"
+        rounded = fmt(side["rounded"], side["places"]) + "%"
+        lines.append(f"| {_md_cell(label)} | {_md_cell(shown)} | {_md_cell(rounded)} "
+                     f"| {side['n']} / {side['d']} | {_md_cell(side['population'])} |")
+    lines.extend(["", f"| {tr('Contribution', '贡献项')} | {tr('Change', '百分点')} |", "| --- | --- |"])
+    for code in _EFFECTS:
+        value = fmt(result["effects"][code], places=6, signed=True)
+        lines.append(f"| {_md_cell(effect_text(code, lang))} | {value} |")
+    return "\n".join(lines)

@@ -1,3 +1,3 @@
 """Compare two aggregate rates under an explicit denominator contract."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
