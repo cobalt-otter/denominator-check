@@ -6,7 +6,6 @@ import json
 import os
 import re
 import stat
-import tempfile
 import unicodedata
 from contextlib import contextmanager
 from fractions import Fraction
@@ -129,7 +128,7 @@ def _validate_spec(pairs, where):
 def _open(path, where, max_bytes):
     """Open once, verify descriptor and bound bytes before parsing text."""
     stream = None
-    spool = None
+    buffer = None
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
         stream = os.fdopen(fd, "rb")
@@ -140,24 +139,21 @@ def _open(path, where, max_bytes):
         if info.st_size > max_bytes:
             raise _error(where, f"input exceeds the {max_bytes}-byte limit",
                          f"输入文件超过 {max_bytes // 1024} KiB 大小限制。")
-        spool = tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024)
+        buffer = io.BytesIO()
         total = 0
         while True:
             chunk = stream.read(min(1024 * 1024, max_bytes + 1 - total))
             if not chunk:
                 break
-            spool.write(chunk)
+            buffer.write(chunk)
             total += len(chunk)
             if total > max_bytes:
                 raise _error(where, f"input exceeds the {max_bytes}-byte limit",
                              f"输入文件超过 {max_bytes // 1024} KiB 大小限制。")
-        spool.seek(0)
-        wrapper = io.TextIOWrapper(spool, encoding="utf-8-sig", newline="")
-        spool = None  # owned by wrapper now
-        try:
+        buffer.seek(0)
+        with io.TextIOWrapper(buffer, encoding="utf-8-sig", newline="") as wrapper:
             yield wrapper
-        finally:
-            wrapper.close()
+            buffer = None  # wrapper closed it on exit
     except InputError:
         raise
     except OSError:
@@ -166,8 +162,8 @@ def _open(path, where, max_bytes):
     finally:
         if stream is not None:
             stream.close()
-        if spool is not None:
-            spool.close()
+        if buffer is not None:
+            buffer.close()
 
 
 def _contract(path):
