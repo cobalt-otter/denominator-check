@@ -107,3 +107,12 @@ python3 -m dencheck old.csv new.csv --contract rules.json --lang zh --html check
 贡献表将共同分组的分子和分母分开计算。新计入和不再计入的分组各自只算一次。分组明细是舍入前差值的另一种拆法，不能再加到贡献表上。每项单独舍入，精确分数可用 `--format json` 查看。
 
 公布值和应显示值的偏差如果两版相同，差值里「无法解释的部分」就会是零，但仍然会逐版提示。工具只核对声明和算术，无法发现未写进契约的筛选条件，也无法从汇总表判断分组内是否有重复对象。
+
+
+## 导出分组 CSV 与查看契约 Schema
+
+在任意正常核对命令后加 `--groups-csv NEW.csv`（必须 `.csv` 后缀），可另存各分组明细表，列为 `group,kind,before_n,before_d,after_n,after_d,effect`。`effect` 是舍入前百分点贡献的精确分数（如 `5/24`）；某侧未计入时对应的分子、分母两格留空。文件带 UTF-8 BOM，Excel 可直接打开；分组名若以 `= + - @` 开头（含前导空白后）会自动加 `'` 防公式注入。
+
+`--groups-csv` 与 `--html` 一样拒绝覆盖已有文件或符号链接，先写同目录临时文件并落盘后再独占发布。两者同时使用时会在写任何文件前先检查两个目标路径；若 HTML 已存在，CSV 也不会生成。macOS 和 Linux 目录需支持硬链接。所有输出参数错误返回 2，且终端标准输出为空。
+
+单独运行 `python3 -m dencheck --print-schema` 会向标准输出打印契约的 draft 2020-12 JSON Schema（退出码 0，不读写文件），可用于编辑器补全或外部工具生成契约。它不能与位置 CSV、 `--demo`、`--contract`、`--html` 或 `--groups-csv` 同用，否则返回退出码 2。标签首尾空白、三列名互异和 `reported_percent <= 100` 的数值上限仍由程序本身严格校验。

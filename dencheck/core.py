@@ -339,3 +339,72 @@ def compare(before: Path, after: Path, contract: Path) -> dict:
     return dict(metric=spec["metric"], status="review" if flags else "ok",
                 flags=flags, before=first, after=last, groups=groups,
                 delta={key: str(value) for key, value in delta.items()}, effects=effects)
+
+
+def contract_schema():
+    """Return a draft 2020-12 JSON Schema for the version 1 contract."""
+    label_note = (
+        "Nonblank text without leading or trailing whitespace, control "
+        "characters or formatting characters. Python enforces these exact "
+        "label rules beyond the schema pattern/length."
+    )
+
+    def side_schema():
+        # Build fresh dictionaries per call so before/after share no mutable state.
+        return {
+            "type": "object",
+            "description": "group, numerator and denominator must be distinct column names (checked by Python).",
+            "required": ["population", "group", "numerator", "denominator",
+                         "include", "places"],
+            "additionalProperties": False,
+            "properties": {
+                "population": {
+                    "type": "string", "minLength": 1, "description": label_note,
+                },
+                "group": {
+                    "type": "string", "minLength": 1, "description": label_note,
+                },
+                "numerator": {
+                    "type": "string", "minLength": 1, "description": label_note,
+                },
+                "denominator": {
+                    "type": "string", "minLength": 1, "description": label_note,
+                },
+                "include": {
+                    "type": "array",
+                    "items": {
+                        "type": "string", "minLength": 1, "description": label_note,
+                    },
+                    "minItems": 1,
+                    "maxItems": INCLUDE_LIMIT,
+                    "uniqueItems": True,
+                },
+                "places": {"type": "integer", "minimum": 0, "maximum": 6},
+                "reported_percent": {
+                    "type": "string",
+                    "pattern": r"^[0-9]{1,3}(?:\.[0-9]{1,6})?$",
+                    "description": (
+                        "Decimal percentage string without a % sign, 0 to 100, "
+                        "at most 6 decimal places. The numeric value <= 100 bound "
+                        "is enforced by Python in addition to the pattern."
+                    ),
+                },
+            },
+        }
+
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Denominator Check contract (version 1)",
+        "type": "object",
+        "required": ["version", "metric", "before", "after"],
+        "additionalProperties": False,
+        "properties": {
+            "version": {"type": "integer", "const": 1},
+            "metric": {
+                "type": "string", "minLength": 1,
+                "description": "Metric label. " + label_note,
+            },
+            "before": side_schema(),
+            "after": side_schema(),
+        },
+    }

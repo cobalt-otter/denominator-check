@@ -149,3 +149,14 @@ each count, group boundary and rounding decision. See the
 [comparison and search notes](PRIOR-ART.md).
 
 本分支中本项目有权授权的原创材料使用 [MITNC-1.0](LICENSE)。已发布的旧版、第三方组件和单独标注许可的快照，均保留各自的原许可。
+
+
+Per-group CSV and contract schema: add `--groups-csv NEW.csv` to write one row per
+compared group with columns `group,kind,before_n,before_d,after_n,after_d,effect`.
+`effect` is the exact percentage-point fraction (for example `5/24` or `-25/6`), and
+an uncounted side leaves its numerator and denominator cells empty. The file is UTF-8
+with BOM for spreadsheet tools, prefixes formula-triggering group names with `'`, and
+is published atomically without replacing an existing file or symlink (`.csv` suffix
+required). When combined with `--html`, both destinations are checked before either
+file is written. Run `--print-schema` alone to print a draft 2020-12 JSON Schema of the
+contract to stdout (exit 0); combining it with input files or output options exits 2.

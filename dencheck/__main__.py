@@ -7,9 +7,9 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .core import InputError, compare
+from .core import InputError, compare, contract_schema
 from .display import text_report
-from .output import write_report
+from .output import write_groups, write_report
 from .report import render
 
 
@@ -56,6 +56,12 @@ def _parser(zh):
                          help=tr("denominator contract for your two CSVs", "两版 CSV 的分母契约"))
     options.add_argument("--html", type=Path, metavar="FILE.html",
                          help=tr("create a local report without overwriting", "另存本地报告，不覆盖已有文件"))
+    options.add_argument("--groups-csv", dest="groups_csv", type=Path, metavar="NEW.csv",
+                         help=tr("create a per-group CSV without overwriting",
+                                 "另存各分组贡献 CSV，不覆盖已有文件"))
+    options.add_argument("--print-schema", action="store_true",
+                         help=tr("print the contract JSON Schema and exit",
+                                 "打印契约的 JSON Schema 后退出"))
     options.add_argument("--format", choices=["text", "json", "markdown"], default="text",
                          help=tr("stdout format (default text)", "终端输出格式（默认 text）"))
     options.add_argument("--lang", choices=["en", "zh"], default="en",
@@ -69,6 +75,35 @@ def _parser(zh):
 def _error(message, code=2):
     print(f"dencheck: {message}", file=sys.stderr)
     return code
+
+
+def _destination_error(destination, suffixes, option, tr):
+    if destination.suffix.lower() not in suffixes:
+        if option == "--groups-csv":
+            return tr("--groups-csv requires a .csv extension.",
+                      "--groups-csv 文件名请用 .csv 后缀。")
+        return tr("--html requires a .html or .htm extension.",
+                  "--html 文件名请用 .html 或 .htm 后缀。")
+    try:
+        destination.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return tr("Check output path access and parent directory.",
+                  "请检查输出路径与父目录的访问权限。")
+    else:
+        if option == "--groups-csv":
+            return tr("Groups CSV destination already exists. Choose a new name or omit --groups-csv.",
+                      "分组 CSV 目标已存在。请换一个文件名或去掉 --groups-csv。")
+        return tr("HTML destination already exists. Choose a new name or omit --html.",
+                  "HTML 目标已存在。请换一个文件名或去掉 --html。")
+    if not destination.parent.is_dir():
+        if option == "--groups-csv":
+            return tr("Choose an existing directory for --groups-csv.",
+                      "请为 --groups-csv 选择已有的目录。")
+        return tr("Choose an existing directory for --html.",
+                  "请为 --html 选择已有的目录。")
+    return None
 
 
 def _run(argv, lang):
@@ -88,9 +123,21 @@ def _run(argv, lang):
             "--lang": tr("Use --lang en or --lang zh.", "请用 --lang en 或 --lang zh。"),
             "--contract": tr("Supply --contract FILE.json.", "请用 --contract 指定 JSON 契约文件。"),
             "--html": tr("Supply --html FILE.html.", "请用 --html 指定报告文件名。"),
+            "--groups-csv": tr("Supply --groups-csv NEW.csv.", "请用 --groups-csv 指定输出 CSV 文件名。"),
         }
         return _error(hints.get(exc.argument_name, tr("Check options with --help.", "请用 --help 核对选项。")))
     args.files.extend(map(Path, argv[end + 1:]))
+    if args.print_schema:
+        if (unknown or args.files or args.demo or args.contract is not None
+                or args.html is not None or args.groups_csv is not None):
+            return _error(tr("Do not combine --print-schema with input files, --demo or output options.",
+                             "请勿将 --print-schema 与输入文件、--demo 或输出选项一起使用。"))
+        try:
+            print(json.dumps(contract_schema(), ensure_ascii=False, indent=2), flush=True)
+        except OSError:
+            return _error(tr("Cannot write to standard output. Check the output destination.",
+                             "无法写入标准输出，请检查输出目标。"))
+        return 0
     if unknown or len(args.files) > 2:
         return _error(tr("Unknown option or extra argument. Check --help.",
                          "有未知选项或多余参数，请用 --help 核对。"))
@@ -107,6 +154,7 @@ def _run(argv, lang):
     elif len(args.files) != 2 or not args.contract:
         return _error(tr("Provide BEFORE.csv AFTER.csv --contract FILE.json or use --demo.",
                          "请依次提供旧版和新版 CSV 及 --contract FILE.json，或用 --demo。"))
+
     if args.html and args.html.suffix.lower() not in {".html", ".htm"}:
         return _error(tr("--html requires a .html or .htm extension.",
                          "--html 文件名请用 .html 或 .htm 后缀。"))
@@ -120,17 +168,30 @@ def _run(argv, lang):
     except OSError:
         return _error(tr("Check input file paths and read permissions.", "请检查输入文件路径和读取权限。"))
 
-    if args.format == "json":
-        output = json.dumps(result, ensure_ascii=False, indent=2)
-    elif args.format == "markdown":
-        from .display import markdown_report
+    outputs = []
+    if args.groups_csv:
+        outputs.append((args.groups_csv, {".csv"}, "--groups-csv"))
+    if args.html:
+        outputs.append((args.html, {".html", ".htm"}, "--html"))
+    for destination, suffixes, option in outputs:
+        problem = _destination_error(destination, suffixes, option, tr)
+        if problem is not None:
+            return _error(problem)
 
-        output = markdown_report(result, lang)
-    else:
-        output = text_report(result, lang)
-        if args.demo:
-            output = tr("Demo with synthetic data. Expect REVIEW (exit 1).",
-                        "合成数据示例，预期结果为「需复核」（退出码 1）。") + "\n" + output
+    if args.groups_csv:
+        try:
+            write_groups(args.groups_csv, result["groups"])
+        except FileExistsError:
+            return _error(tr("Groups CSV destination already exists. Choose a new name or omit --groups-csv.",
+                             "分组 CSV 目标已存在。请换一个文件名或去掉 --groups-csv。"))
+        except (FileNotFoundError, NotADirectoryError):
+            return _error(tr("Choose an existing directory for --groups-csv.",
+                             "请为 --groups-csv 选择已有的目录。"))
+        except (OSError, UnicodeError, ValueError):
+            return _error(tr("Cannot save groups CSV. Choose a writable local directory. "
+                             "macOS and Linux need hard link support.",
+                             "无法保存分组 CSV。请选择可写的本地目录。macOS 和 Linux 需要硬链接支持。"))
+
     if args.html:
         try:
             write_report(args.html, render(result, lang))
@@ -143,6 +204,18 @@ def _run(argv, lang):
             return _error(tr("Cannot save HTML. Choose a writable local directory. "
                              "macOS and Linux need hard link support.",
                              "无法保存 HTML。请选择可写的本地目录。macOS 和 Linux 需要硬链接支持。"))
+
+    if args.format == "json":
+        output = json.dumps(result, ensure_ascii=False, indent=2)
+    elif args.format == "markdown":
+        from .display import markdown_report
+
+        output = markdown_report(result, lang)
+    else:
+        output = text_report(result, lang)
+        if args.demo:
+            output = tr("Demo with synthetic data. Expect REVIEW (exit 1).",
+                        "合成数据示例，预期结果为「需复核」（退出码 1）。") + "\n" + output
     try:
         print(output, flush=True)
     except OSError:
