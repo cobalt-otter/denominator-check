@@ -1,11 +1,21 @@
 """Read two aggregate tables and reconcile their percentage-point difference."""
 
 import csv
+import io
 import json
+import os
 import re
+import stat
 import unicodedata
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
+
+
+CONTRACT_LIMIT = 2 * 1024 * 1024
+CSV_LIMIT = 64 * 1024 * 1024
+INCLUDE_LIMIT = 50_000
+ROW_LIMIT = 200_000
 
 
 class InputError(ValueError):
@@ -90,6 +100,9 @@ def _validate_spec(pairs, where):
     if not isinstance(keys, list) or not keys:
         raise _error(f"{where}.include", "expected a nonempty array of group keys",
                      "请用数组列出计入的分组，至少填写一个分组键。")
+    if len(keys) > INCLUDE_LIMIT:
+        raise _error(f"{where}.include", f"at most {INCLUDE_LIMIT} groups are supported",
+                     f"计入分组最多支持 {INCLUDE_LIMIT} 个，请缩小范围。")
     seen = {}
     for i, key in enumerate(keys):
         _label(key, f"{where}.include[{i}]")
@@ -111,20 +124,51 @@ def _validate_spec(pairs, where):
     return spec
 
 
-def _open(path, where):
+@contextmanager
+def _open(path, where, max_bytes):
+    """Open once, verify descriptor and bound bytes before parsing text."""
+    stream = None
+    buffer = None
     try:
-        if not path.is_file():
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        stream = os.fdopen(fd, "rb")
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
             raise _error(where, "expected a regular file. Check the path and filename.",
                          "未找到普通文件，请检查路径和文件名。")
-        return path.open("r", encoding="utf-8-sig", newline="")
+        if info.st_size > max_bytes:
+            raise _error(where, f"input exceeds the {max_bytes}-byte limit",
+                         f"输入文件超过 {max_bytes // 1024} KiB 大小限制。")
+        buffer = io.BytesIO()
+        total = 0
+        while True:
+            chunk = stream.read(min(1024 * 1024, max_bytes + 1 - total))
+            if not chunk:
+                break
+            buffer.write(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                raise _error(where, f"input exceeds the {max_bytes}-byte limit",
+                             f"输入文件超过 {max_bytes // 1024} KiB 大小限制。")
+        buffer.seek(0)
+        with io.TextIOWrapper(buffer, encoding="utf-8-sig", newline="") as wrapper:
+            yield wrapper
+            buffer = None  # wrapper closed it on exit
+    except InputError:
+        raise
     except OSError:
         raise _error(where, "cannot open file. Check the path and read permissions.",
                      "无法打开文件，请检查路径和读取权限。") from None
+    finally:
+        if stream is not None:
+            stream.close()
+        if buffer is not None:
+            buffer.close()
 
 
 def _contract(path):
     try:
-        with _open(path, "contract") as stream:
+        with _open(path, "contract", CONTRACT_LIMIT) as stream:
             pairs = json.load(stream, object_pairs_hook=_ObjectPairs)
     except InputError:
         raise
@@ -183,6 +227,9 @@ def _read_rows(reader, spec, name):
     seen = {}
     counts = {}
     for number, row in enumerate(reader, 2):
+        if number - 1 > ROW_LIMIT:
+            raise _error(name, f"CSV exceeds the {ROW_LIMIT}-row limit",
+                         f"CSV 数据行超过 {ROW_LIMIT} 行限制。")
         if not row or (len(row) == 1 and not row[0].strip()):
             raise _error(name, "blank record. Remove the empty line.", "请删除空行。", number)
         if len(row) != len(header):
@@ -211,7 +258,7 @@ def _read_rows(reader, spec, name):
 
 def _side(path, spec, name):
     try:
-        with _open(path, name) as stream:
+        with _open(path, name, CSV_LIMIT) as stream:
             reader = csv.reader(stream, strict=True)
             counts, excluded = _read_rows(reader, spec, name)
     except csv.Error:
@@ -292,3 +339,72 @@ def compare(before: Path, after: Path, contract: Path) -> dict:
     return dict(metric=spec["metric"], status="review" if flags else "ok",
                 flags=flags, before=first, after=last, groups=groups,
                 delta={key: str(value) for key, value in delta.items()}, effects=effects)
+
+
+def contract_schema():
+    """Return a draft 2020-12 JSON Schema for the version 1 contract."""
+    label_note = (
+        "Nonblank text without leading or trailing whitespace, control "
+        "characters or formatting characters. Python enforces these exact "
+        "label rules beyond the schema pattern/length."
+    )
+
+    def side_schema():
+        # Build fresh dictionaries per call so before/after share no mutable state.
+        return {
+            "type": "object",
+            "description": "group, numerator and denominator must be distinct column names (checked by Python).",
+            "required": ["population", "group", "numerator", "denominator",
+                         "include", "places"],
+            "additionalProperties": False,
+            "properties": {
+                "population": {
+                    "type": "string", "minLength": 1, "description": label_note,
+                },
+                "group": {
+                    "type": "string", "minLength": 1, "description": label_note,
+                },
+                "numerator": {
+                    "type": "string", "minLength": 1, "description": label_note,
+                },
+                "denominator": {
+                    "type": "string", "minLength": 1, "description": label_note,
+                },
+                "include": {
+                    "type": "array",
+                    "items": {
+                        "type": "string", "minLength": 1, "description": label_note,
+                    },
+                    "minItems": 1,
+                    "maxItems": INCLUDE_LIMIT,
+                    "uniqueItems": True,
+                },
+                "places": {"type": "integer", "minimum": 0, "maximum": 6},
+                "reported_percent": {
+                    "type": "string",
+                    "pattern": r"^[0-9]{1,3}(?:\.[0-9]{1,6})?$",
+                    "description": (
+                        "Decimal percentage string without a % sign, 0 to 100, "
+                        "at most 6 decimal places. The numeric value <= 100 bound "
+                        "is enforced by Python in addition to the pattern."
+                    ),
+                },
+            },
+        }
+
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Denominator Check contract (version 1)",
+        "type": "object",
+        "required": ["version", "metric", "before", "after"],
+        "additionalProperties": False,
+        "properties": {
+            "version": {"type": "integer", "const": 1},
+            "metric": {
+                "type": "string", "minLength": 1,
+                "description": "Metric label. " + label_note,
+            },
+            "before": side_schema(),
+            "after": side_schema(),
+        },
+    }

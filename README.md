@@ -9,6 +9,12 @@ remaining discrepancy. It works offline with the Python standard library.
 
 [中文指南](docs/zh-CN.md) · [Calculation](docs/method.md) · [Test evidence](docs/verification.md) · [Prior art](PRIOR-ART.md) · [MITNC-1.0](LICENSE)
 
+## Output formats and input bounds
+
+Use `--format text` (default), `--format json` or `--format markdown` (escaped Markdown summary for terminals, PRs or Job Summaries). `--html NEW.html` can still be combined with any format. Exit codes stay `0` comparable, `1` review and `2` invalid input/I/O. / 新增 `--format markdown` 输出适合粘贴到 PR 的转义摘要表，退出码不变。
+
+Safety bounds (exceeding any bound returns exit 2 without partial output): contract JSON ≤ 2 MiB, each CSV ≤ 64 MiB, `include` ≤ 50,000 groups, and ≤ 200,000 CSV data rows per file. Only regular non-FIFO files are read; files are opened once and verified from their descriptor. / 安全上限：契约 ≤2 MiB、每份 CSV ≤64 MiB、`include` ≤50,000 组、数据行 ≤200,000 行。
+
 ## A report worth checking
 
 Two delivery reports both say *On-time delivery*. One counts dispatched parcels on
@@ -143,3 +149,21 @@ each count, group boundary and rounding decision. See the
 [comparison and search notes](PRIOR-ART.md).
 
 本分支中本项目有权授权的原创材料使用 [MITNC-1.0](LICENSE)。已发布的旧版、第三方组件和单独标注许可的快照，均保留各自的原许可。
+
+
+Per-group CSV and contract schema: add `--groups-csv NEW.csv` to write one row per
+compared group with columns `group,kind,before_n,before_d,after_n,after_d,effect`.
+`effect` is the exact percentage-point fraction (for example `5/24` or `-25/6`), and
+an uncounted side leaves its numerator and denominator cells empty. The file is UTF-8
+with BOM for spreadsheet tools, prefixes formula-triggering group names with `'`, and
+is published atomically without replacing an existing file or symlink (`.csv` suffix
+required). When combined with `--html`, both destinations are checked before either
+file is written. Run `--print-schema` alone to print a draft 2020-12 JSON Schema of the
+contract to stdout (exit 0); combining it with input files or output options exits 2.
+
+
+## JSON export and maximum-change gating (1.3.0)
+
+`--json-out NEW.json` writes the complete comparison object (`ensure_ascii=False, indent=2` plus newline) to a new `.json` file without replacing existing files or symlinks. With `--groups-csv` and `--html`, all destinations are preflighted before any file is written and published in groups -> JSON -> HTML order; if a later write fails, files published by this run are rolled back by matching `(st_dev, st_ino)` identity. Preflight/write errors exit 2 with empty stdout and no echoed paths.
+
+`--max-delta-pp PP` accepts a non-negative plain decimal (at most 2 decimal places) and sets exit code to `1` when `abs(Fraction(result["delta"]["raw"])) > PP` (equality passes). Review stays exit 1, exit codes 2/130 are unchanged, and report files and stdout are still produced on a gate exit 1. Combining either option with `--print-schema` exits 2.
